@@ -189,14 +189,18 @@ async function processMessage(sock, message, jid, text) {
       return;
     }
 
-    // Si el último mensaje del bot fue el cierre fijo (paso 3, "¿deseas que
-    // agendemos una llamada?"), una respuesta afirmativa corta ("sí", "dale",
-    // "ok"...) ya cuenta como intención de llamada, aunque no mencione
-    // "llamar" — el clasificador de IA por sí solo no tiene ese contexto
-    // porque solo evalúa el mensaje suelto.
+    // Si el último mensaje del bot fue el cierre fijo, o el CTA que también
+    // termina ofreciendo agendar ("¿Le parece bien si agendamos una
+    // llamada?"), una respuesta afirmativa corta ("sí", "dale", "ok"...) ya
+    // cuenta como intención de llamada, aunque no mencione "llamar" — el
+    // clasificador de IA por sí solo no tiene ese contexto porque solo evalúa
+    // el mensaje suelto. Se compara por si contiene la frase clave (no exacto)
+    // porque el CTA lo redacta la IA y puede variar levemente.
     const historyBeforeThis = sessionManager.getHistory(jid);
     const lastAssistantMsg = [...historyBeforeThis].reverse().find((m) => m.role === 'assistant');
-    const isAffirmativeAfterClose = lastAssistantMsg?.content === CLOSE_MESSAGE && isAffirmativeReply(text);
+    const lastAssistantOfferedCall = (lastAssistantMsg?.content || '').toLowerCase().includes('agendamos una llamada')
+      || lastAssistantMsg?.content === CLOSE_MESSAGE;
+    const isAffirmativeAfterClose = lastAssistantOfferedCall && isAffirmativeReply(text);
 
     // Prioridad absoluta, por encima de cualquier otra cosa: si el lead muestra
     // intención de llamada (en cualquier punto, incluso en su primer mensaje),

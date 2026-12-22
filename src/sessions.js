@@ -44,6 +44,8 @@ try { db.exec(`ALTER TABLE sessions ADD COLUMN excluded INTEGER DEFAULT 0`); } c
 try { db.exec(`ALTER TABLE sessions ADD COLUMN step INTEGER DEFAULT 0`); } catch (_) {}
 try { db.exec(`ALTER TABLE sessions ADD COLUMN lead TEXT DEFAULT '{}'`); } catch (_) {}
 
+try { db.exec(`ALTER TABLE sessions ADD COLUMN next_day_at INTEGER`); } catch (_) {}
+
 // Tabla chica de "meta" (clave-valor) para flags únicos de esta base de
 // datos en particular — por ejemplo, si ya se hizo la exclusión automática
 // de chats existentes al vincular. A propósito NO usamos un archivo dentro
@@ -64,6 +66,8 @@ const stmts = {
   get:    db.prepare(`SELECT * FROM sessions WHERE jid = ?`),
   insert: db.prepare(`INSERT OR IGNORE INTO sessions (jid, last_activity) VALUES (?, ?)`),
   update: db.prepare(`UPDATE sessions SET started=?, mode=?, history=?, last_activity=?, sent_followups=?, excluded=?, step=?, lead=? WHERE jid=?`),
+  setNextDay: db.prepare(`UPDATE sessions SET next_day_at = ? WHERE jid = ?`),
+  dueNextDay: db.prepare(`SELECT jid, next_day_at FROM sessions WHERE next_day_at <= ?`),
   delete: db.prepare(`DELETE FROM sessions WHERE last_activity < ? AND excluded = 0 AND mode = 'bot'`),
 };
 
@@ -163,6 +167,16 @@ class SessionManager {
 
   setBaselineExcludeDone() {
     metaStmts.set.run('baseline_excluded_done', '1');
+  }
+
+  // Hora del seguimiento del día siguiente (null = ninguno). Se guarda en la
+  // base de datos porque un temporizador se perdería al reiniciar Railway.
+  setNextDayAt(jid, time) {
+    stmts.setNextDay.run(time, jid);
+  }
+
+  getDueNextDay(now) {
+    return stmts.dueNextDay.all(now);
   }
 
   addMessage(jid, role, content) {

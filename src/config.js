@@ -47,6 +47,10 @@ export const CTA_MESSAGE = '¿Le parece bien si agendamos una llamada?';
 // Mensaje fijo de recordatorio único si el lead no responde a una pregunta.
 export const NO_RESPONSE_REMINDER = 'Cualquier duda me avisas, estaremos pendientes!';
 
+// Seguimiento del día siguiente, si nunca volvió a contestar.
+export const NEXT_DAY_MESSAGE =
+  'Hola, ¿pudiste revisar la información? Si deseas, podemos agendar una llamada para conversar sobre tu proyecto.';
+
 // Respuestas afirmativas cortas (sin más contenido) que, si llegan justo
 // después del mensaje de cierre, cuentan como intención de llamada aunque no
 // mencionen "llamar" explícitamente — porque están respondiendo que sí a la

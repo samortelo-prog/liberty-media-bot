@@ -12,6 +12,7 @@ import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 import { handleMessage, handleOwnerMessage } from './messageHandler.js';
 import { sessionManager } from './sessions.js';
+import { setFollowUpSocket } from './followUps.js';
 
 // auth_info puede ser el punto de montaje de un volumen (Railway): se puede
 // vaciar su contenido, pero no borrar la carpeta en sí (da EBUSY).
@@ -200,6 +201,7 @@ async function startBot() {
     }
 
     if (connection === 'close') {
+      setFollowUpSocket(null);
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.log(`❌ Conexión cerrada. Código: ${statusCode}`);
 
@@ -236,6 +238,7 @@ async function startBot() {
     }
 
     if (connection === 'open') {
+      setFollowUpSocket(sock);
       console.log('✅ Bot conectado a WhatsApp!');
       console.log(`📞 Número: ${sock.user?.id}`);
       console.log('💬 Listo para recibir mensajes...\n');

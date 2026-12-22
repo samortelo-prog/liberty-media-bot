@@ -106,14 +106,10 @@ export function decide({ history, lead: saved = {}, closed = false, firstContact
   let lead_in = '';
   if (intencion === 'portafolio') lead_in = service.portfolio;
   else if (wantsAnswer || closed) lead_in = answer || 'Ese detalle depende de cada proyecto.';
-  else if (question && !firstContact) {
-    const t = cleanAIText(analysis.transicion);
-    lead_in = t.length <= 70 ? t : '';
-  }
 
   if (question) {
-    const separator = wantsAnswer ? '\n\n' : ' ';
-    return { action: 'reply', messages: [(hello + (lead_in ? lead_in + separator : '') + question.text).trim()], lead };
+    // Si solo contestó la pregunta anterior, se hace la siguiente sin relleno.
+    return { action: 'reply', messages: [hello + (lead_in ? `${lead_in}\n\n` : '') + question.text], lead };
   }
 
   if (!closed) {

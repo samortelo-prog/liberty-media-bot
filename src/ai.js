@@ -29,7 +29,6 @@ const properties = {
     type: 'string',
     enum: ['llamada', 'inusual', 'precio', 'portafolio', 'consulta', 'despedida', 'saludo', 'respuesta'],
   },
-  transicion: { type: 'string' },
   respuesta: { type: 'string' },
 };
 

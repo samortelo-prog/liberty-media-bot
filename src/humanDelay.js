@@ -1,47 +1,25 @@
 // ==========================================
-// LIBERTY MEDIA - DELAY HUMANO
-// Simula que Samuel está leyendo y escribiendo
+// LIBERTY MEDIA - TIEMPO DE RESPUESTA
 // ==========================================
+// Todo se mide desde que llegó el primer mensaje sin contestar, así que lo que
+// tarde la IA o un audio ya está incluido. Máximo: 1 minuto.
 
-/**
- * Espera un tiempo aleatorio como haría una persona real.
- * Muestra "escribiendo..." en WhatsApp durante ese tiempo.
- */
-const MIN_DELAY = 120000; // piso: nunca responde antes de 2 minutos, para sonar humano
-const MAX_EXTRA = 20000; // variación aleatoria arriba del piso
+export const TIMING = {
+  minReply: 25_000,    // nunca antes de 25 s
+  maxReply: 45_000,    // normalmente no después de 45 s
+  quiet: 4_000,        // silencio para asumir que terminó de escribir
+  lastChange: 38_000,  // después de esto ya no se rehace la respuesta
+  typing: 5_000,       // "escribiendo..." antes de enviar
+  betweenMessages: 2_500,
+};
 
-export async function humanDelay(sock, jid, responseText = '') {
-  // Tiempo total nunca baja de 30s; mensajes largos y variación aleatoria lo alargan más
-  const words = responseText.split(' ').length;
-  const extraByLength = Math.min(words * 150, 15000); // hasta 15s extra si el mensaje es largo
-  const randomExtra = randomBetween(0, MAX_EXTRA);
-  const totalDelay = MIN_DELAY + extraByLength + randomExtra;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(ms, 0)));
 
-  // Tiempo mostrando "escribiendo..." al final (para que se vea natural en WhatsApp)
-  const typingTime = Math.min(3000 + words * 100, 8000);
-  const silentTime = Math.max(totalDelay - typingTime, 0);
-
-  // Pausa inicial silenciosa (leyendo)
-  await sleep(silentTime);
-
-  // Mostrar "escribiendo..." en WhatsApp
-  try {
-    await sock.sendPresenceUpdate('composing', jid);
-  } catch (_) {}
-
-  // Tiempo escribiendo
-  await sleep(typingTime);
-
-  // Dejar de mostrar "escribiendo"
-  try {
-    await sock.sendPresenceUpdate('paused', jid);
-  } catch (_) {}
+export function pickReplyTime(firstAt) {
+  const { minReply, maxReply } = TIMING;
+  return firstAt + minReply + Math.random() * (maxReply - minReply);
 }
 
-function randomBetween(min, max) {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+export async function showTyping(sock, jid, on) {
+  try { await sock.sendPresenceUpdate(on ? 'composing' : 'paused', jid); } catch (_) {}
 }

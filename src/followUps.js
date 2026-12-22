@@ -61,6 +61,8 @@ export function startFollowUps(sock, jid, { isFirstMessage = false } = {}) {
       try {
         await sock.sendMessage(jid, { text: fu.message });
         sessionManager.markFollowUpSent(jid, fu.id);
+        // Guardarlo en el historial: si contesta "sí", la IA debe saber a qué.
+        sessionManager.addMessage(jid, 'assistant', fu.message);
         console.log(`📤 Seguimiento "${fu.id}" enviado a ${jid} (${fu.delay / 60000} min)`);
       } catch (err) {
         console.error(`❌ Error enviando seguimiento a ${jid}:`, err.message);

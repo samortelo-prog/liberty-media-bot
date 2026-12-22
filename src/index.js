@@ -6,6 +6,7 @@ import 'dotenv/config';
 import makeWASocket, { DisconnectReason, useMultiFileAuthState, fetchLatestBaileysVersion, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import pino from 'pino';
+import NodeCache from 'node-cache';
 import { rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'fs';
 import { execSync } from 'child_process';
 import { createHash } from 'crypto';
@@ -107,6 +108,24 @@ function alreadyProcessed(id) {
   return false;
 }
 
+// ── Reenvío de mensajes que el destinatario no pudo descifrar ──
+// Cuando un celular muestra "Esperando el mensaje", le pide al bot que se lo
+// reenvíe. Sin guardar lo enviado, el bot no tenía qué reenviar y el aviso se
+// quedaba así para siempre.
+const sentMessages = new NodeCache({ stdTTL: 24 * 60 * 60, maxKeys: 5000, useClones: false });
+const msgRetryCounterCache = new NodeCache({ stdTTL: 60 * 60, useClones: false });
+
+function rememberSentMessages(sock) {
+  const originalSend = sock.sendMessage.bind(sock);
+  sock.sendMessage = async (...args) => {
+    const sent = await originalSend(...args);
+    try {
+      if (sent?.key?.id && sent.message) sentMessages.set(sent.key.id, sent.message);
+    } catch (_) {} // caché llena: no debe afectar el envío
+    return sent;
+  };
+}
+
 async function startBot() {
   console.log('🚀 Iniciando Liberty Media WhatsApp Bot...');
 
@@ -148,7 +167,14 @@ async function startBot() {
     browser: ['Liberty Media Bot', 'Chrome', '1.0.0'],
     syncFullHistory: false,
     markOnlineOnConnect: true,
+    msgRetryCounterCache,
+    getMessage: async (key) => {
+      const message = sentMessages.get(key.id);
+      console.log(`🔁 Reenvío solicitado (${key.id}): ${message ? 'reenviando' : 'ya no está guardado'}`);
+      return message;
+    },
   });
+  rememberSentMessages(sock);
 
   sock.ev.on('creds.update', saveCreds);
 

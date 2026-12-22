@@ -8,6 +8,7 @@
 import { existsSync } from 'fs';
 import { analyzeChat } from './ai.js';
 import { decide } from './flow.js';
+import { SERVICES, serviceInfo, suggestService } from './services.js';
 import { sessionManager } from './sessions.js';
 import { startFollowUps, cancelFollowUps } from './followUps.js';
 import { TIMING, sleep, pickReplyTime, showTyping } from './humanDelay.js';
@@ -19,6 +20,18 @@ const OWNER_JID = `${OWNER_PHONE}@s.whatsapp.net`;
 
 // jid → { firstAt, lastAt, version, running, sock, name }
 const chats = new Map();
+
+// Los chats que nacen de un anuncio de Facebook o Instagram traen una marca.
+// Hoy todos los anuncios son de páginas web; si cambian, se cambia aquí.
+const AD_SERVICE = 'web';
+function comesFromAd(content) {
+  return Object.values(content).some((part) => {
+    const ctx = part?.contextInfo;
+    return ctx?.externalAdReply?.sourceType === 'ad'
+      || !!ctx?.externalAdReply?.ctwaClid
+      || /ctwa|(^|_)ads?$/i.test(ctx?.entryPointConversionSource || ctx?.conversionSource || '');
+  });
+}
 
 const isBotActive = (jid) => {
   const s = sessionManager.getOrCreate(jid);
@@ -75,6 +88,11 @@ export async function handleMessage(sock, message) {
   const phoneJid = jid.endsWith('@s.whatsapp.net') ? jid : message.key.senderPn;
   if (phoneJid && !session.lead.phone) {
     sessionManager.updateLead(jid, { phone: phoneJid.split('@')[0].split(':')[0] });
+  }
+
+  if (!session.started && !session.lead.servicio && comesFromAd(content)) {
+    sessionManager.updateLead(jid, { servicio: AD_SERVICE, desde_anuncio: true });
+    console.log(`📣 [${jid}] Llegó de un anuncio`);
   }
 
   if (session.mode !== 'bot') {
@@ -188,7 +206,7 @@ async function execute(jid, chat, plan) {
   } else if (!plan.analysis && action === 'silence') {
     await notifyOwner(sock, '⚠️ El bot no pudo responder', { name, lead, pending, note: 'OpenAI no contestó. Respóndele tú.' });
   } else if (plan.closing) {
-    await notifyOwner(sock, '✅ Cliente calificado', { name, lead, pending, note: 'Ya se le ofreció la llamada y se le envió el PDF.' });
+    await notifyOwner(sock, '✅ Cliente calificado', { name, lead, pending, note: `Ya se le ofreció la llamada${plan.brochure ? ' y se le envió el PDF' : ''}.` });
   } else if (firstContact) {
     await notifyOwner(sock, '🔔 Nuevo cliente', { name, lead, pending });
   }
@@ -205,7 +223,7 @@ async function execute(jid, chat, plan) {
   }
 
   if (plan.closing) sessionManager.setStep(jid, 3);
-  if (plan.closing || action === 'call') await sendBrochureOnce(chat.sock, jid);
+  if (plan.brochure) await sendBrochureOnce(chat.sock, jid);
 
   if (action === 'call') sessionManager.setMode(jid, 'call_scheduled');
   else if (action === 'reply' && !plan.farewell && chat.firstAt === null) {
@@ -242,16 +260,27 @@ async function sendBrochureOnce(sock, jid) {
 
 // ── Aviso a Sam con la ficha del cliente ──
 async function notifyOwner(sock, title, { name, lead, pending, note }) {
-  const web = { si: 'Ya tiene', no: 'Empieza de cero' }[lead.tiene_web];
+  const show = (value) => value || 'no lo dijo';
+  const web = { si: 'Ya tiene', no: 'No tiene' }[lead.tiene_web];
+  const asks = (field) => serviceInfo(lead.servicio).questions.some((q) => q.field === field);
+  // Solo se muestra lo que aplica a su servicio o lo que contó por su cuenta.
+  const line = (label, field, value = lead[field]) => (value || asks(field)) && `${label}: ${show(value)}`;
+  const suggested = lead.otro_servicio ? null : suggestService(lead);
+
   const lines = [
     title, '',
-    `👤 ${name || 'Sin nombre'}`,
+    `👤 ${name || 'Sin nombre'}${lead.desde_anuncio ? ' (llegó de un anuncio)' : ''}`,
     lead.phone ? `📱 wa.me/${lead.phone}` : '📱 Número oculto por WhatsApp, búscalo por su nombre',
-    `🏢 Negocio: ${lead.rubro || 'no lo dijo'}`,
-    `🌐 Web: ${web || 'no lo dijo'}`,
-    `🎯 Busca: ${lead.objetivo || 'no lo dijo'}`,
+    `🛠️ Servicio: ${show(serviceInfo(lead.servicio).label)}`,
+    lead.otro_servicio && `➕ También le interesa: ${SERVICES[lead.otro_servicio].label}`,
+    line('🏢 Negocio', 'rubro'),
+    line('🌐 Web', 'tiene_web', web),
+    line('🎯 Busca', 'objetivo'),
+    line('📣 Hizo publicidad antes', 'hizo_publicidad'),
+    line('⚙️ Hoy lo maneja', 'proceso_actual'),
     lead.detalle && `📝 ${lead.detalle}`,
     `💬 "${pending}"`,
+    suggested && `💡 Puedes ofrecerle: ${SERVICES[suggested].label}`,
     note && `\n${note}`,
   ].filter((l) => l || l === '');
   try {

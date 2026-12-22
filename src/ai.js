@@ -6,6 +6,7 @@
 
 import OpenAI from 'openai';
 import { SYSTEM_PROMPT } from './config.js';
+import { SERVICES } from './services.js';
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 8000, maxRetries: 0 });
 
@@ -13,10 +14,16 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 8000, m
 const MODELS = [process.env.OPENAI_MODEL || 'gpt-4.1-mini', 'gpt-4o-mini'];
 
 const nullableText = { type: ['string', 'null'] };
+const yesNo = { type: ['string', 'null'], enum: ['si', 'no', null] };
+const service = { type: ['string', 'null'], enum: [...Object.keys(SERVICES), null] };
 const properties = {
-  tiene_web: { type: ['string', 'null'], enum: ['si', 'no', null] },
+  servicio: service,
+  otro_servicio: service,
+  tiene_web: yesNo,
   rubro: nullableText,
   objetivo: nullableText,
+  hizo_publicidad: yesNo,
+  proceso_actual: nullableText,
   detalle: nullableText,
   intencion: {
     type: 'string',

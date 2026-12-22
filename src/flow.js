@@ -5,13 +5,18 @@
 // nada ni toca la base de datos, así se puede probar sin WhatsApp.
 
 import {
-  GREETING_MESSAGE, HELLO, QUALIFYING_QUESTIONS, CLOSE_MESSAGE, PRICE_MESSAGE,
-  PORTFOLIO_MESSAGE, CTA_MESSAGE, CALL_INTENT_MESSAGE, NO_RESPONSE_REMINDER,
-  isAffirmativeReply, offersCall, containsPhone,
+  GREETING_MESSAGE, HELLO, CTA_MESSAGE, CALL_INTENT_MESSAGE, CALL_INTENT_BROCHURE,
+  NO_RESPONSE_REMINDER, isAffirmativeReply, offersCall, containsPhone,
 } from './config.js';
+import { serviceInfo, crossSellText, SERVICES_GREETING } from './services.js';
 
 const MAX_TIMES_ASKED = 2;
-const LEAD_FIELDS = ['tiene_web', 'rubro', 'objetivo', 'detalle'];
+const LEAD_FIELDS = [
+  'servicio', 'otro_servicio', 'tiene_web', 'rubro', 'objetivo',
+  'hizo_publicidad', 'proceso_actual', 'detalle',
+];
+// Precios publicados en la web. Si la IA dice otro monto, esa frase se quita.
+const KNOWN_PRICES = ['500', '890', '990', '1490', '600', '150', '250', '220', '360'];
 
 /** Última respuesta del bot y lo que el cliente escribió después. */
 export function splitHistory(history) {
@@ -29,7 +34,7 @@ export function cleanAIText(text) {
     .map((s) => s.trim())
     .filter((s) => s && !/[?¿]/.test(s))
     .filter((s) => !/presupuesto|te llam(o|amos|aré|aremos)|agend/i.test(s))
-    .filter((s) => (s.match(/S\/\.?\s*[\d.,]+/gi) || []).every((p) => p.replace(/\D/g, '') === '500'))
+    .filter((s) => (s.match(/S\/\.?\s*[\d.,]+/gi) || []).every((p) => KNOWN_PRICES.includes(p.replace(/\D/g, ''))))
     .join(' ')
     .replace(/^[¡]?(claro|perfecto|entiendo|excelente|por supuesto|qué bueno)( que sí)?[!.,]*\s*/i, '')
     .replace(/^./, (c) => c.toUpperCase());
@@ -37,58 +42,69 @@ export function cleanAIText(text) {
 
 /**
  * @returns {{action:'reply'|'call'|'handoff'|'silence', messages:string[], lead:object,
- *            closing?:boolean, farewell?:boolean}}
+ *            closing?:boolean, farewell?:boolean, brochure?:boolean}}
  */
 export function decide({ history, lead: saved = {}, closed = false, firstContact = false, analysis }) {
   const { lastBotMessage, pendingText } = splitHistory(history);
   const lead = { ...saved, asked: { ...saved.asked } };
   for (const field of LEAD_FIELDS) if (analysis?.[field]) lead[field] = analysis[field];
+  // Chats que empezaron cuando el bot solo ofrecía páginas web.
+  if (!lead.servicio && lead.asked.tiene_web) lead.servicio = 'web';
+  if (lead.otro_servicio === lead.servicio) delete lead.otro_servicio;
+
+  const service = serviceInfo(lead.servicio);
+  const brochure = !!service.brochure;
 
   const acceptedCall = offersCall(lastBotMessage) && isAffirmativeReply(pendingText);
   if (acceptedCall || containsPhone(pendingText) || analysis?.intencion === 'llamada') {
-    return { action: 'call', messages: [CALL_INTENT_MESSAGE], lead };
+    const text = brochure ? `${CALL_INTENT_MESSAGE} ${CALL_INTENT_BROCHURE}` : CALL_INTENT_MESSAGE;
+    return { action: 'call', messages: [text], lead, brochure };
   }
+
+  const ask = (field) => { lead.asked[field] = (lead.asked[field] || 0) + 1; };
 
   if (!analysis) {
     // Sin IA: el saludo se puede enviar igual; lo demás es mejor que lo vea Sam.
     if (!firstContact) return { action: 'silence', messages: [], lead };
-    lead.asked.tiene_web = 1;
-    return { action: 'reply', messages: [GREETING_MESSAGE], lead };
+    ask(lead.servicio ? 'tiene_web' : 'servicio');
+    return { action: 'reply', messages: [lead.servicio ? GREETING_MESSAGE : SERVICES_GREETING], lead };
   }
 
   const { intencion } = analysis;
   if (intencion === 'inusual') return { action: 'handoff', messages: [], lead };
 
+  const alreadySent = (text) => history.some((m) => m.role === 'assistant' && m.content.includes(text));
+
   if (intencion === 'despedida' && !firstContact) {
-    const alreadySaid = history.some((m) => m.role === 'assistant' && m.content === NO_RESPONSE_REMINDER);
-    return alreadySaid
+    return alreadySent(NO_RESPONSE_REMINDER)
       ? { action: 'silence', messages: [], lead, farewell: true }
       : { action: 'reply', messages: [NO_RESPONSE_REMINDER], lead, farewell: true };
   }
 
   const hello = firstContact ? `${HELLO} ` : '';
-  const alreadyQuoted = history.some((m) => m.role === 'assistant' && m.content.includes(PRICE_MESSAGE));
   const answer = cleanAIText(analysis.respuesta);
 
-  // El precio ya termina ofreciendo la llamada: no se le suma otra pregunta.
-  if (intencion === 'precio' && !alreadyQuoted) {
-    return { action: 'reply', messages: [hello + PRICE_MESSAGE], lead };
+  // El precio ya termina con una pregunta o con la llamada: no se le suma otra.
+  if (intencion === 'precio' && !alreadySent(service.price)) {
+    if (!lead.servicio) ask('servicio');
+    return { action: 'reply', messages: [hello + service.price], lead };
   }
 
   const question = closed
     ? null
-    : QUALIFYING_QUESTIONS.find((q) => !lead[q.field] && (lead.asked[q.field] || 0) < MAX_TIMES_ASKED);
-  if (question) lead.asked[question.field] = (lead.asked[question.field] || 0) + 1;
+    : service.questions.find((q) => !lead[q.field] && (lead.asked[q.field] || 0) < MAX_TIMES_ASKED);
+  if (question) ask(question.field);
 
   const wantsAnswer = ['portafolio', 'consulta', 'precio'].includes(intencion);
 
-  // Saludo exacto cuando solo escribe para pedir información.
-  if (firstContact && !wantsAnswer && question?.field === 'tiene_web') {
-    return { action: 'reply', messages: [GREETING_MESSAGE], lead };
+  // Saludos exactos cuando solo escribe para pedir información.
+  if (firstContact && !wantsAnswer) {
+    if (question?.field === 'servicio') return { action: 'reply', messages: [SERVICES_GREETING], lead };
+    if (question?.field === 'tiene_web') return { action: 'reply', messages: [GREETING_MESSAGE], lead };
   }
 
   let lead_in = '';
-  if (intencion === 'portafolio') lead_in = PORTFOLIO_MESSAGE;
+  if (intencion === 'portafolio') lead_in = service.portfolio;
   else if (wantsAnswer || closed) lead_in = answer || 'Ese detalle depende de cada proyecto.';
   else if (question && !firstContact) {
     const t = cleanAIText(analysis.transicion);
@@ -101,11 +117,14 @@ export function decide({ history, lead: saved = {}, closed = false, firstContact
   }
 
   if (!closed) {
-    const messages = wantsAnswer ? [hello + lead_in, CLOSE_MESSAGE] : [CLOSE_MESSAGE];
-    return { action: 'reply', messages, lead, closing: true };
+    const messages = wantsAnswer ? [hello + lead_in, service.close] : [service.close];
+    return { action: 'reply', messages, lead, closing: true, brochure };
   }
 
-  // Ya calificado: responde y ofrece la llamada, sin repetirla dos veces seguidas.
-  const text = lastBotMessage.includes(CTA_MESSAGE) ? lead_in : `${lead_in}\n\n${CTA_MESSAGE}`;
-  return { action: 'reply', messages: [text], lead };
+  // Ya calificado: responde y, una sola vez, menciona otro servicio que le
+  // sirva. Las demás veces ofrece la llamada, sin repetirla dos veces seguidas.
+  const extra = lead.crossSold ? '' : crossSellText(lead);
+  if (extra) lead.crossSold = true;
+  const ending = extra || (lastBotMessage.includes(CTA_MESSAGE) ? '' : CTA_MESSAGE);
+  return { action: 'reply', messages: [[lead_in, ending].filter(Boolean).join('\n\n')], lead };
 }

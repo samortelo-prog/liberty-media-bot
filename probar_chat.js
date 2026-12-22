@@ -10,7 +10,9 @@ const rl = readline.createInterface({ input: process.stdin, output: process.stdo
 const history = [];
 let lead = {}, closed = false, firstContact = true;
 
-console.log('Escribe como si fueras el cliente (Ctrl+C para salir).\n');
+const deAnuncio = (await rl.question('¿El cliente llega de un anuncio de web? (s/n): ')).trim().toLowerCase().startsWith('s');
+if (deAnuncio) lead.servicio = 'web';
+console.log('\nEscribe como si fueras el cliente (Ctrl+C para salir).\n');
 while (true) {
   const text = (await rl.question('Cliente: ')).trim();
   if (!text) continue;
@@ -23,8 +25,8 @@ while (true) {
     console.log(`\nSamuel: ${m}`);
     history.push({ role: 'assistant', content: m });
   }
-  if (plan.closing) { closed = true; console.log('[envía el PDF y te avisa: cliente calificado]'); }
-  if (plan.action === 'call') console.log('[envía el PDF, se pausa y te avisa: quiere una llamada]');
+  if (plan.closing) { closed = true; console.log(`[${plan.brochure ? 'envía el PDF y ' : ''}te avisa: cliente calificado]`); }
+  if (plan.action === 'call') console.log(`[${plan.brochure ? 'envía el PDF, ' : ''}se pausa y te avisa: quiere una llamada]`);
   if (plan.action === 'handoff') console.log('[no responde, se pausa y te avisa]');
   if (plan.action === 'silence') console.log('[no responde]');
   const { asked, ...ficha } = lead;

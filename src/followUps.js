@@ -1,106 +1,40 @@
 // ==========================================
 // LIBERTY MEDIA - SEGUIMIENTOS AUTOMÁTICOS
 // ==========================================
+// Se guardan en la base de datos, así no se pierden si WhatsApp se reconecta o
+// Railway se reinicia. Cada 20 segundos se envían los que ya tocan.
 
 import { sessionManager } from './sessions.js';
-import { sleep } from './humanDelay.js';
+import { isConnected, wa } from './connection.js';
 import { NO_RESPONSE_REMINDER, NEXT_DAY_MESSAGE } from './config.js';
 
-const followUpTimers = new Map(); // jid → { timers: [], cancelled: false }
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 
-// Si no responde al PRIMER mensaje (el saludo inicial): dos intentos de
-// reenganche, y si tampoco contesta al segundo, no se insiste más.
+// Si no responde al PRIMER mensaje del bot
 const FIRST_MESSAGE_FOLLOW_UPS = [
-  {
-    id: 'portfolio_link',
-    delay: 10 * 60 * 1000, // 10 minutos
-    message:
-      'Te invito a que visites nuestra web para que veas información, testimonios y algunos trabajos que hemos concretado: libertymediastudio.com',
-  },
-  {
-    id: 'ask_availability',
-    delay: 20 * 60 * 1000, // 20 minutos
-    message:
-      'tienes un momento hoy para conversar un poco más sobre tu proyecto?',
-  },
+  { id: 'portfolio_link', delay: 10 * MINUTE },
+  { id: 'ask_availability', delay: 20 * MINUTE },
 ];
-
-// Si no responde a cualquier OTRA pregunta más adelante (calificación o
-// cierre): un único recordatorio genérico, sin avanzar de paso.
-const GENERIC_FOLLOW_UPS = [
-  {
-    id: 'no_response_reminder',
-    delay: 18 * 60 * 1000, // punto medio de 15-20 min
-    message: NO_RESPONSE_REMINDER,
-  },
-];
-
-/**
- * Programa los seguimientos de "sin respuesta" para un chat.
- * isFirstMessage=true → usa la secuencia de reenganche (portafolio + disponibilidad).
- * isFirstMessage=false → usa el recordatorio genérico único.
- * Cada seguimiento se envía como máximo una vez por conversación.
- */
-export function startFollowUps(sock, jid, { isFirstMessage = false } = {}) {
-  cancelFollowUps(jid);
-
-  const sequence = isFirstMessage ? FIRST_MESSAGE_FOLLOW_UPS : GENERIC_FOLLOW_UPS;
-  const entry = { timers: [], cancelled: false };
-  followUpTimers.set(jid, entry);
-
-  for (const fu of sequence) {
-    if (sessionManager.hasSentFollowUp(jid, fu.id)) {
-      console.log(`⏭️  Seguimiento "${fu.id}" omitido (ya se envió antes en esta conversación)`);
-      continue;
-    }
-
-    const t = setTimeout(async () => {
-      const current = followUpTimers.get(jid);
-      if (!current || current.cancelled) return;
-      if (sessionManager.hasSentFollowUp(jid, fu.id)) return; // seguro extra ante condiciones de carrera
-
-      try {
-        await sock.sendMessage(jid, { text: fu.message });
-        sessionManager.markFollowUpSent(jid, fu.id);
-        // Guardarlo en el historial: si contesta "sí", la IA debe saber a qué.
-        sessionManager.addMessage(jid, 'assistant', fu.message);
-        console.log(`📤 Seguimiento "${fu.id}" enviado a ${jid} (${fu.delay / 60000} min)`);
-      } catch (err) {
-        console.error(`❌ Error enviando seguimiento a ${jid}:`, err.message);
-      }
-    }, fu.delay);
-
-    entry.timers.push(t);
-  }
-
-  if (!sessionManager.hasSentFollowUp(jid, NEXT_DAY_ID)) {
-    sessionManager.setNextDayAt(jid, nextDayTime(Date.now()));
-  }
-
-  console.log(`⏱️  Seguimientos programados para ${jid} (${isFirstMessage ? 'reenganche inicial' : 'recordatorio genérico'})`);
-}
-
-/**
- * Cancela todos los seguimientos pendientes para un usuario
- * (llamar cuando el usuario responde o agenda llamada)
- */
-export function cancelFollowUps(jid) {
-  sessionManager.setNextDayAt(jid, null);
-  const entry = followUpTimers.get(jid);
-  if (!entry) return;
-
-  entry.cancelled = true;
-  entry.timers.forEach(clearTimeout);
-  followUpTimers.delete(jid);
-  console.log(`🛑 Seguimientos cancelados para ${jid}`);
-}
-
-// ── Seguimiento del día siguiente ──
+// Si deja de responder más adelante
+const GENERIC_FOLLOW_UPS = [{ id: 'no_response_reminder', delay: 18 * MINUTE }];
 const NEXT_DAY_ID = 'next_day';
-const HOUR = 60 * 60 * 1000;
+
+const MESSAGES = {
+  portfolio_link:
+    'Te invito a que visites nuestra web para que veas información, testimonios y algunos trabajos que hemos concretado: libertymediastudio.com',
+  ask_availability: 'tienes un momento hoy para conversar un poco más sobre tu proyecto?',
+  no_response_reminder: NO_RESPONSE_REMINDER,
+  [NEXT_DAY_ID]: NEXT_DAY_MESSAGE,
+};
+
+const MAX_LATE = 1 * HOUR;            // si el bot estuvo caído más que esto, ya no se envía
+const MAX_LATE_NEXT_DAY = 48 * HOUR;
+const GAP_SAME_CLIENT = 5 * MINUTE;   // para no mandar dos juntos si se atrasaron
+
 const PERU_OFFSET = -5 * HOUR; // Perú no cambia de hora
-const SEND_HOUR = 10;          // 10:00 a. m.
-const LAST_HOUR = 20;          // si Railway estuvo caído, no enviar de noche
+const SEND_HOUR = 10;          // el del día siguiente sale a las 10:00 a. m.
+const LAST_HOUR = 20;          // y nunca después de las 8 p. m.
 
 /** 10 a. m. del día siguiente (o de hoy, si escribió de madrugada). */
 export function nextDayTime(now) {
@@ -108,40 +42,59 @@ export function nextDayTime(now) {
   return Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), SEND_HOUR) - PERU_OFFSET;
 }
 
-let connectedSock = null; // null mientras no haya conexión
-export function setFollowUpSocket(sock) {
-  connectedSock = sock;
+/** Programa los seguimientos de un chat. Cada uno se envía una sola vez. */
+export function startFollowUps(jid, { isFirstMessage = false, now = Date.now() } = {}) {
+  cancelFollowUps(jid);
+  const sequence = isFirstMessage ? FIRST_MESSAGE_FOLLOW_UPS : GENERIC_FOLLOW_UPS;
+  const planned = [
+    ...sequence.map(({ id, delay }) => ({ id, dueAt: now + delay })),
+    { id: NEXT_DAY_ID, dueAt: nextDayTime(now) },
+  ].filter(({ id }) => !sessionManager.hasSentFollowUp(jid, id));
+
+  for (const { id, dueAt } of planned) sessionManager.addFollowUp(jid, id, dueAt);
+  console.log(`⏱️ Seguimientos programados para ${jid}: ${planned.map((f) => f.id).join(', ')}`);
+}
+
+/** Cancela los pendientes: el cliente contestó, o el chat se pausó. */
+export function cancelFollowUps(jid) {
+  sessionManager.clearFollowUps(jid);
+}
+
+function shouldDrop({ jid, id, due_at: dueAt }, now) {
+  const session = sessionManager.getOrCreate(jid);
+  const maxLate = id === NEXT_DAY_ID ? MAX_LATE_NEXT_DAY : MAX_LATE;
+  return session.excluded || session.mode !== 'bot'
+    || session.sentFollowUps.includes(id) || now - dueAt > maxLate;
 }
 
 let checking = false;
-export async function sendDueNextDay(now = Date.now(), pause = 15_000) {
-  if (checking || !connectedSock) return;
-  const hour = new Date(now + PERU_OFFSET).getUTCHours();
-  if (hour < SEND_HOUR || hour >= LAST_HOUR) return;
-
+export async function sendDueFollowUps(now = Date.now()) {
+  if (checking || !isConnected()) return;
   checking = true;
   try {
-    for (const { jid, next_day_at: dueAt } of sessionManager.getDueNextDay(now)) {
-      const isStillDue = sessionManager.getDueNextDay(now).some((row) => row.jid === jid);
-      if (!isStillDue || !connectedSock) continue; // contestó mientras tanto
+    const hour = new Date(now + PERU_OFFSET).getUTCHours();
+    const isDaytime = hour >= SEND_HOUR && hour < LAST_HOUR;
 
-      const session = sessionManager.getOrCreate(jid);
-      const skip = session.excluded || session.mode !== 'bot'
-        || sessionManager.hasSentFollowUp(jid, NEXT_DAY_ID) || now - dueAt > 48 * HOUR;
-      if (skip) {
-        sessionManager.setNextDayAt(jid, null);
+    for (const row of sessionManager.getDueFollowUps(now)) {
+      const { jid, id } = row;
+      if (id === NEXT_DAY_ID && !isDaytime) continue;
+      // Pudo contestar, o aplazarse, mientras se enviaban los anteriores.
+      if (!sessionManager.isFollowUpDue(jid, id, now)) continue;
+      if (shouldDrop(row, now)) {
+        sessionManager.removeFollowUp(jid, id);
         continue;
       }
       try {
-        await connectedSock.sendMessage(jid, { text: NEXT_DAY_MESSAGE });
-        sessionManager.setNextDayAt(jid, null);
-        sessionManager.markFollowUpSent(jid, NEXT_DAY_ID);
-        sessionManager.addMessage(jid, 'assistant', NEXT_DAY_MESSAGE);
-        console.log(`📤 Seguimiento del día siguiente enviado a ${jid}`);
+        await wa.sendMessage(jid, { text: MESSAGES[id] });
+        sessionManager.removeFollowUp(jid, id);
+        sessionManager.markFollowUpSent(jid, id);
+        sessionManager.postponeFollowUps(jid, now + GAP_SAME_CLIENT);
+        // Al historial: si contesta "sí", la IA debe saber a qué.
+        sessionManager.addMessage(jid, 'assistant', MESSAGES[id]);
+        console.log(`📤 Seguimiento "${id}" enviado a ${jid}`);
       } catch (err) {
-        console.error(`❌ Seguimiento del día siguiente a ${jid}:`, err.message);
+        console.error(`❌ Seguimiento "${id}" a ${jid}, se reintentará: ${err.message}`);
       }
-      await sleep(pause); // no enviar todos de golpe
     }
   } finally {
     checking = false;
@@ -149,5 +102,5 @@ export async function sendDueNextDay(now = Date.now(), pause = 15_000) {
 }
 
 setInterval(() => {
-  sendDueNextDay().catch((err) => console.error('❌ Seguimientos del día siguiente:', err.message));
-}, 60 * 1000);
+  sendDueFollowUps().catch((err) => console.error('❌ Seguimientos:', err.message));
+}, 20 * 1000);

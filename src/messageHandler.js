@@ -227,7 +227,7 @@ async function execute(jid, chat, plan) {
 
   if (action === 'call') sessionManager.setMode(jid, 'call_scheduled');
   else if (action === 'reply' && !plan.farewell && chat.firstAt === null) {
-    startFollowUps(chat.sock, jid, { isFirstMessage: firstContact });
+    startFollowUps(jid, { isFirstMessage: firstContact });
   }
 }
 

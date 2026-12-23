@@ -44,7 +44,27 @@ try { db.exec(`ALTER TABLE sessions ADD COLUMN excluded INTEGER DEFAULT 0`); } c
 try { db.exec(`ALTER TABLE sessions ADD COLUMN step INTEGER DEFAULT 0`); } catch (_) {}
 try { db.exec(`ALTER TABLE sessions ADD COLUMN lead TEXT DEFAULT '{}'`); } catch (_) {}
 
-try { db.exec(`ALTER TABLE sessions ADD COLUMN next_day_at INTEGER`); } catch (_) {}
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS follow_ups (
+    jid TEXT, id TEXT, due_at INTEGER, PRIMARY KEY (jid, id)
+  );
+`);
+// La versión anterior guardaba el del día siguiente en otra columna: pasarlos.
+try {
+  db.exec(`
+    INSERT OR IGNORE INTO follow_ups SELECT jid, 'next_day', next_day_at FROM sessions WHERE next_day_at IS NOT NULL;
+    UPDATE sessions SET next_day_at = NULL WHERE next_day_at IS NOT NULL;
+  `);
+} catch (_) {} // esa columna no existe en bases de datos nuevas
+const followUpStmts = {
+  add: db.prepare(`INSERT OR REPLACE INTO follow_ups (jid, id, due_at) VALUES (?, ?, ?)`),
+  remove: db.prepare(`DELETE FROM follow_ups WHERE jid = ? AND id = ?`),
+  clear: db.prepare(`DELETE FROM follow_ups WHERE jid = ?`),
+  due: db.prepare(`SELECT jid, id, due_at FROM follow_ups WHERE due_at <= ? ORDER BY due_at`),
+  isDue: db.prepare(`SELECT 1 FROM follow_ups WHERE jid = ? AND id = ? AND due_at <= ?`),
+  postpone: db.prepare(`UPDATE follow_ups SET due_at = MAX(due_at, ?) WHERE jid = ?`),
+};
 
 // Tabla chica de "meta" (clave-valor) para flags únicos de esta base de
 // datos en particular — por ejemplo, si ya se hizo la exclusión automática
@@ -66,8 +86,6 @@ const stmts = {
   get:    db.prepare(`SELECT * FROM sessions WHERE jid = ?`),
   insert: db.prepare(`INSERT OR IGNORE INTO sessions (jid, last_activity) VALUES (?, ?)`),
   update: db.prepare(`UPDATE sessions SET started=?, mode=?, history=?, last_activity=?, sent_followups=?, excluded=?, step=?, lead=? WHERE jid=?`),
-  setNextDay: db.prepare(`UPDATE sessions SET next_day_at = ? WHERE jid = ?`),
-  dueNextDay: db.prepare(`SELECT jid, next_day_at FROM sessions WHERE next_day_at <= ?`),
   delete: db.prepare(`DELETE FROM sessions WHERE last_activity < ? AND excluded = 0 AND mode = 'bot'`),
 };
 
@@ -169,15 +187,13 @@ class SessionManager {
     metaStmts.set.run('baseline_excluded_done', '1');
   }
 
-  // Hora del seguimiento del día siguiente (null = ninguno). Se guarda en la
-  // base de datos porque un temporizador se perdería al reiniciar Railway.
-  setNextDayAt(jid, time) {
-    stmts.setNextDay.run(time, jid);
-  }
-
-  getDueNextDay(now) {
-    return stmts.dueNextDay.all(now);
-  }
+  // ── Seguimientos pendientes (ver followUps.js) ──
+  addFollowUp(jid, id, dueAt) { followUpStmts.add.run(jid, id, dueAt); }
+  removeFollowUp(jid, id) { followUpStmts.remove.run(jid, id); }
+  clearFollowUps(jid) { followUpStmts.clear.run(jid); }
+  getDueFollowUps(now) { return followUpStmts.due.all(now); }
+  isFollowUpDue(jid, id, now) { return !!followUpStmts.isDue.get(jid, id, now); }
+  postponeFollowUps(jid, until) { followUpStmts.postpone.run(until, jid); }
 
   addMessage(jid, role, content) {
     const session = this.getOrCreate(jid);

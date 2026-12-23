@@ -12,7 +12,7 @@ import { execSync } from 'child_process';
 import { createHash } from 'crypto';
 import { handleMessage, handleOwnerMessage } from './messageHandler.js';
 import { sessionManager } from './sessions.js';
-import { setFollowUpSocket } from './followUps.js';
+import { setLiveSocket, wa } from './connection.js';
 
 // auth_info puede ser el punto de montaje de un volumen (Railway): se puede
 // vaciar su contenido, pero no borrar la carpeta en sí (da EBUSY).
@@ -127,6 +127,9 @@ function rememberSentMessages(sock) {
   };
 }
 
+// Más antiguos que esto no se contestan solos: ya es tarde para el cliente.
+const OFFLINE_MAX_AGE = 60 * 60 * 1000;
+
 async function startBot() {
   console.log('🚀 Iniciando Liberty Media WhatsApp Bot...');
 
@@ -201,7 +204,7 @@ async function startBot() {
     }
 
     if (connection === 'close') {
-      setFollowUpSocket(null);
+      setLiveSocket(null);
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       console.log(`❌ Conexión cerrada. Código: ${statusCode}`);
 
@@ -238,7 +241,7 @@ async function startBot() {
     }
 
     if (connection === 'open') {
-      setFollowUpSocket(sock);
+      setLiveSocket(sock);
       console.log('✅ Bot conectado a WhatsApp!');
       console.log(`📞 Número: ${sock.user?.id}`);
       console.log('💬 Listo para recibir mensajes...\n');
@@ -260,9 +263,16 @@ async function startBot() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-
     for (const message of messages) {
+      // 'append' = llegó mientras el bot estaba desconectado, o lo envió el
+      // propio bot (sus mensajes empiezan con 3EB0). Antes se ignoraban todos y
+      // ese cliente se quedaba sin respuesta.
+      if (type !== 'notify') {
+        const age = Date.now() - Number(message.messageTimestamp) * 1000;
+        const sentByBot = message.key.fromMe && message.key.id?.startsWith('3EB0');
+        if (sentByBot || !message.message || !(age < OFFLINE_MAX_AGE)) continue;
+        console.log(`📥 Mensaje recibido durante una desconexión (${Math.round(age / 1000)} s)`);
+      }
       if (message.key.remoteJid?.endsWith('@g.us')) continue;
       if (message.key.remoteJid === 'status@broadcast') continue;
       if (alreadyProcessed(message.key.id)) {
@@ -272,10 +282,10 @@ async function startBot() {
 
       if (message.key.fromMe) {
         // Mensaje enviado desde el celular del dueño → pausar bot en ese chat
-        await handleOwnerMessage(sock, message);
+        await handleOwnerMessage(wa, message);
       } else {
         // Mensaje de un cliente
-        await handleMessage(sock, message);
+        await handleMessage(wa, message);
       }
     }
   });

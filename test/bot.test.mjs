@@ -13,9 +13,9 @@ const fakeAI = (h) => {
     servicio: has(/publicidad/, 'publicidad') || has(/inventario/, 'software') || has(/una app/, 'app') || has(/tienda online/, 'tienda') || has(/\bweb\b|desde 0/, 'web'),
     otro_servicio: null, tiene_web: has(/desde 0/, 'no'), rubro: has(/constructora/, 'constructora') || has(/restaurante/, 'restaurante'),
     objetivo: has(/mostrar/, 'mostrar proyectos') || has(/más ventas/, 'más ventas'), hizo_publicidad: has(/primera vez/, 'no'), proceso_actual: null, detalle: null,
-    intencion: has(/^hola|informaci/, 'saludo', last) || has(/cu[aá]nto/, 'precio', last) || has(/portafolio/, 'portafolio', last) || has(/hosting/, 'consulta', last)
+    intencion: has(/^hola|informaci/, 'saludo', last) || has(/cu[aá]nto/, 'precio', last) || has(/portafolio/, 'portafolio', last) || has(/hosting|incluye|factura/, 'consulta', last)
       || has(/ll[aá]mame/, 'llamada', last) || has(/reclamo/, 'inusual', last) || has(/gracias/, 'despedida', last) || 'respuesta',
-    respuesta: 'El hosting está incluido el primer año. ¿Te parece?',
+    respuesta: /qu[eé] incluye/.test(last) ? 'Incluyen diseño, panel y hosting para webs; campañas y flyers para publicidad.' : /factura/.test(last) ? 'Sí, damos boleta o factura.' : 'El hosting está incluido el primer año. ¿Te parece?',
   };
 };
 const server = http.createServer((q, s) => { let b = ''; q.on('data', (d) => (b += d)); q.on('end', () => {
@@ -61,6 +61,15 @@ await T('precio de publicidad aclara la pauta; consulta quita la pregunta de la 
   const m = await chat(j, 'info de publicidad', 'cuánto cuesta', 'incluye hosting?');
   assert(m[1].includes('va aparte')); assert.equal(m[2].match(/\?/g).length, 1);
 });
+await T('caso de la captura: "como es? / que incluye" sin saber el servicio', async (j) => {
+  const m = await chat(j, 'hola', 'precio? cuánto'); await say(j, 'como es?'); await say(j, 'que incluye'); await sl(REPLY);
+  assert.equal(to(j).at(-1), `Depende del servicio que necesites.\n\n${V.UNKNOWN_SERVICE.questions[0].text}`); log('      →', JSON.stringify(to(j).at(-1)));
+  await chat(j, 'dan factura?'); assert(to(j).at(-1).startsWith('Sí, damos boleta o factura.'));
+});
+await T('precio seguido de otro mensaje: contesta el precio', async (j) => {
+  await chat(j, 'info de publicidad'); await say(j, 'ok, cuánto cuesta'); await say(j, 'tengo unas ideas'); await sl(REPLY); assert(to(j).at(-1).includes('va aparte'));
+});
+await T('anuncio en un chat que ya existía', async (j) => { await chat(j, 'hola', AD('hola de nuevo')); assert.equal(S.getOrCreate(j).lead.servicio, 'web'); });
 await T('inusual y link: silencio y aviso', async (j) => { const k = jid(); await chat(j, 'reclamo'); await chat(k, 'mira miweb.com'); assert.deepEqual([...to(j), ...to(k)], []); });
 await T('OpenAI caído: saluda', async (j) => { failAI = true; assert.deepEqual(await chat(j, 'hola'), [V.SERVICES_GREETING]); failAI = false; });
 

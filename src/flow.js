@@ -8,9 +8,10 @@ import {
   GREETING_MESSAGE, HELLO, CTA_MESSAGE, CALL_INTENT_MESSAGE, CALL_INTENT_BROCHURE,
   NO_RESPONSE_REMINDER, isAffirmativeReply, offersCall, containsPhone,
 } from './config.js';
-import { serviceInfo, crossSellText, SERVICES_GREETING } from './services.js';
+import { serviceInfo, crossSellText, SERVICES_GREETING, mixesServices, DEPENDS_ON_SERVICE } from './services.js';
 
 const MAX_TIMES_ASKED = 2;
+const MAX_TIMES_ASKED_SERVICE = 4; // sin saber el servicio no se le puede ayudar
 const LEAD_FIELDS = [
   'servicio', 'otro_servicio', 'tiene_web', 'rubro', 'objetivo',
   'hizo_publicidad', 'proceso_actual', 'detalle',
@@ -82,7 +83,9 @@ export function decide({ history, lead: saved = {}, closed = false, firstContact
   }
 
   const hello = firstContact ? `${HELLO} ` : '';
-  const answer = cleanAIText(analysis.respuesta);
+  let answer = cleanAIText(analysis.respuesta);
+  // Sin saber qué busca, no se le recita lo que incluye cada servicio.
+  if (!lead.servicio && mixesServices(answer)) answer = DEPENDS_ON_SERVICE;
 
   // El precio ya termina con una pregunta o con la llamada: no se le suma otra.
   if (intencion === 'precio' && !alreadySent(service.price)) {
@@ -92,7 +95,10 @@ export function decide({ history, lead: saved = {}, closed = false, firstContact
 
   const question = closed
     ? null
-    : service.questions.find((q) => !lead[q.field] && (lead.asked[q.field] || 0) < MAX_TIMES_ASKED);
+    : service.questions.find((q) => {
+      const max = q.field === 'servicio' ? MAX_TIMES_ASKED_SERVICE : MAX_TIMES_ASKED;
+      return !lead[q.field] && (lead.asked[q.field] || 0) < max;
+    });
   if (question) ask(question.field);
 
   const wantsAnswer = ['portafolio', 'consulta', 'precio'].includes(intencion);

@@ -78,6 +78,11 @@ export const UNKNOWN_SERVICE = {
 export const SERVICES_GREETING =
   'Hola, gracias por escribir! ¿Qué necesitas para tu negocio: una página web, publicidad en redes y Google, o un sistema o app a medida?';
 
+// Detalles que solo tienen sentido cuando ya se sabe qué servicio busca.
+const SERVICE_DETAILS = /hosting|dominio|panel|diseño|secciones|campañ|flyer|video|carrito|a medida|S\/\s*\d/i;
+export const DEPENDS_ON_SERVICE = 'Depende del servicio que necesites.';
+export const mixesServices = (text) => SERVICE_DETAILS.test(text || '');
+
 export const serviceInfo = (id) => SERVICES[id] || UNKNOWN_SERVICE;
 
 const CROSS_SELL = {

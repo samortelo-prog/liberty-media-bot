@@ -90,7 +90,7 @@ export async function handleMessage(sock, message) {
     sessionManager.updateLead(jid, { phone: phoneJid.split('@')[0].split(':')[0] });
   }
 
-  if (!session.started && !session.lead.servicio && comesFromAd(content)) {
+  if (!session.lead.servicio && comesFromAd(content)) {
     sessionManager.updateLead(jid, { servicio: AD_SERVICE, desde_anuncio: true });
     console.log(`📣 [${jid}] Llegó de un anuncio`);
   }

@@ -41,13 +41,25 @@ const RESPONSE_FORMAT = {
   },
 };
 
+// Une los mensajes seguidos de una misma persona. Sueltos, la IA se fijaba solo
+// en el último y pasaba por alto una pregunta hecha justo antes.
+export function mergeConsecutive(history) {
+  const merged = [];
+  for (const { role, content } of history) {
+    const last = merged.at(-1);
+    if (last?.role === role) last.content += `\n${content}`;
+    else merged.push({ role, content });
+  }
+  return merged;
+}
+
 /** Devuelve el análisis, o null si OpenAI no respondió con ningún modelo. */
 export async function analyzeChat(history) {
   for (const model of MODELS) {
     try {
       const completion = await openai.chat.completions.create({
         model,
-        messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history],
+        messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...mergeConsecutive(history)],
         response_format: RESPONSE_FORMAT,
         max_tokens: 400,
         temperature: 0.2,
